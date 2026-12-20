@@ -34,6 +34,7 @@ runs/
 *.jpg
 *.jpeg
 *.png
+*.jsonl
 
 # OS & IDE
 .DS_Store

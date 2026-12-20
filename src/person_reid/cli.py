@@ -48,6 +48,29 @@ def build_parser() -> argparse.ArgumentParser:
     )
     io_grp.add_argument("--show-det-boxes", action="store_true", help="Overlay raw grey detector boxes for debugging")
     io_grp.add_argument("--log-interval", type=int, default=100, help="Console telemetry print interval (0=quiet)")
+    io_grp.add_argument(
+        "--events-path",
+        type=str,
+        default="outputs/events.jsonl",
+        help="Incremental JSONL file recording 'person_id - time_range - camera_id' entries",
+    )
+    io_grp.add_argument(
+        "--no-events",
+        action="store_true",
+        help="Disable incremental structured presence event logging",
+    )
+    io_grp.add_argument(
+        "--camera-id",
+        type=str,
+        default=None,
+        help="Camera identifier for event entries (default: 0 for local video files, index/URL for live streams)",
+    )
+    io_grp.add_argument(
+        "--session-gap",
+        type=float,
+        default=1.5,
+        help="Absence threshold in seconds to close and flush an active person presence interval",
+    )
 
     # 2. Object Detector
     det_grp = parser.add_argument_group("Object Detector (YOLO Family & RT-DETR)")
@@ -189,6 +212,9 @@ def args_to_config(args: argparse.Namespace) -> AppConfig:
             rtsp_push_url=args.rtsp_push,
             show_det_boxes=args.show_det_boxes,
             log_interval=args.log_interval,
+            events_path=None if args.no_events else args.events_path,
+            camera_id=args.camera_id,
+            session_gap_sec=args.session_gap,
         ),
     )
 
@@ -212,6 +238,7 @@ def main(argv: list[str] | None = None) -> int:
     print(
         f"[Done] Processed={stats.processed_frames} frames in {stats.elapsed_sec:.2f}s "
         f"({stats.avg_fps:.1f} FPS) | Unique Persons={stats.unique_person_ids} | "
+        f"Events={stats.emitted_events} | "
         f"ReID Triggered={stats.reid_triggered_frames}/{stats.processed_frames} frames "
         f"(Skipped {stats.reid_skip_ratio * 100:.1f}%, {stats.reid_extracted_boxes} crops) | "
         f"Dropped Live Frames={stats.dropped_input_frames}",

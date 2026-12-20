@@ -22,6 +22,7 @@ src/person_reid/
 │   ├── extractor.py       # 基于 torchvision.ops.roi_align 的批量切图、模型专属归一化与多后端推理
 │   └── gallery.py         # 按模型隔离的动态行人底库（联合匈牙利检索、同帧互斥、EMA 更新、自动加载/存储日志）
 ├── pipeline/
+│   ├── events.py          # 增量 JSONL 结构化事件输出（person_id - 时间段 - camera_id）
 │   ├── pacer.py           # 单调时钟帧率节拍器（FramePacer）与实时流源识别
 │   ├── source.py          # Stage 1: 异步视频采集线程（实时流丢旧保新 / 本地文件无损预取）
 │   ├── sink.py            # Stage 3: 异步画框渲染、MP4 编码落盘与 FFmpeg RTSP/RTMP 推流线程

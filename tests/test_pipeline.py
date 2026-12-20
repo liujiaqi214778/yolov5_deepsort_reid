@@ -17,6 +17,7 @@ from person_reid.config import (
     TrackerConfig,
 )
 from person_reid.detector import DetectionBatch, compute_edge_margins
+from person_reid.pipeline.events import PresenceLogger, resolve_camera_id
 from person_reid.pipeline.pacer import FramePacer, is_live_source
 from person_reid.pipeline.runner import FramePipeline
 from person_reid.reid.extractor import ReidExtractor
@@ -397,3 +398,58 @@ def test_end_to_end_pipeline_and_model_dir_gallery_logs(
     assert is_live_source(str(in_mp4)) is False
     pacer = FramePacer(target_fps=100.0, enabled=True)
     assert pacer.pace() == 0.0
+
+
+def test_incremental_presence_events_midstream_flush_and_mp4_camera_zero(tmp_path: Path) -> None:
+    """Verify incremental JSONL flush before stream end, re-entry splitting, and camera_id=0 for MP4."""
+    import json
+
+    assert resolve_camera_id("./demo.mp4") == 0
+    assert resolve_camera_id("2") == 2
+    assert resolve_camera_id("./demo.mp4", explicit_camera_id="cam_east") == "cam_east"
+
+    events_file = tmp_path / "events.jsonl"
+    logger = PresenceLogger(
+        events_path=events_file,
+        source="./demo.mp4",
+        fps=10.0,
+        session_gap_sec=0.5,  # >5 frames absence closes interval immediately
+    )
+
+    # Person 1 present on frames 1..5 (0.0s .. 0.4s)
+    for f in range(1, 6):
+        logger.observe_frame(f, {1})
+
+    # Brief 2-frame occlusion (frames 6..7 -> 0.2s <= 0.5s), then back at frame 8 -> stays 1 interval!
+    logger.observe_frame(6, set())
+    logger.observe_frame(7, set())
+    logger.observe_frame(8, {1})
+    assert events_file.read_text(encoding="utf-8") == ""
+
+    # Person 1 leaves on frames 9..16 (frame 15 = 1.4s, gap from 0.7s is 0.7s > 0.5s) -> MUST flush mid-stream!
+    flushed = 0
+    for f in range(9, 17):
+        flushed += logger.observe_frame(f, set())
+    assert flushed == 1
+
+    # Read file BEFORE close() to prove genuine incremental flushing!
+    mid_lines = events_file.read_text(encoding="utf-8").strip().splitlines()
+    assert len(mid_lines) == 1
+    rec1 = json.loads(mid_lines[0])
+    assert rec1["person_id"] == 1
+    assert rec1["camera_id"] == 0
+    assert rec1["start_frame"] == 1 and rec1["end_frame"] == 8
+    assert rec1["start_time"] == "00:00:00.000" and rec1["end_time"] == "00:00:00.700"
+
+    # Person 1 re-enters later on frames 20..25 -> flushed as a 2nd entry upon close()
+    for f in range(20, 26):
+        logger.observe_frame(f, {1})
+    logger.close()
+
+    all_lines = events_file.read_text(encoding="utf-8").strip().splitlines()
+    assert len(all_lines) == 2
+    rec2 = json.loads(all_lines[1])
+    assert rec2["person_id"] == 1
+    assert rec2["camera_id"] == 0
+    assert rec2["start_frame"] == 20 and rec2["end_frame"] == 25
+    assert rec2["start_time"] == "00:00:01.900" and rec2["end_time"] == "00:00:02.400"

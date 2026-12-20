@@ -93,6 +93,9 @@ class PipelineConfig:
     rtsp_push_url: str | None = None
     show_det_boxes: bool = False
     log_interval: int = 100
+    events_path: str | None = None
+    camera_id: str | int | None = None
+    session_gap_sec: float = 1.5
 
 
 @dataclass(slots=True)

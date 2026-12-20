@@ -12,6 +12,7 @@ import numpy as np
 
 from person_reid.config import AppConfig, resolve_device
 from person_reid.detector import DetectionBatch, PersonDetector
+from person_reid.pipeline.events import PresenceLogger
 from person_reid.pipeline.pacer import FramePacer
 from person_reid.pipeline.sink import SinkItem, VideoSink
 from person_reid.pipeline.source import VideoSource
@@ -28,6 +29,7 @@ class PipelineStats:
     reid_triggered_frames: int = 0
     reid_extracted_boxes: int = 0
     unique_person_ids: int = 0
+    emitted_events: int = 0
     dropped_input_frames: int = 0
     elapsed_sec: float = 0.0
 
@@ -147,6 +149,13 @@ class FramePipeline:
             enable_pacing = bool(pcfg.display or pcfg.rtsp_push_url)
 
         pacer = FramePacer(target_fps=source.effective_fps, enabled=enable_pacing)
+        presence_logger = PresenceLogger(
+            events_path=pcfg.events_path,
+            source=pcfg.source,
+            fps=source.effective_fps,
+            camera_id=pcfg.camera_id,
+            session_gap_sec=pcfg.session_gap_sec,
+        )
         sink = VideoSink(
             width=source.width,
             height=source.height,
@@ -175,6 +184,8 @@ class FramePipeline:
                         break
 
                     tracks_out, dets, n_reid = self.process_frame(pkt.frame_bgr)
+                    active_pids = {t.person_id for t in tracks_out if t.person_id is not None}
+                    presence_logger.observe_frame(pkt.frame_idx, active_pids)
 
                     stats.processed_frames += 1
                     window_frames += 1
@@ -251,6 +262,8 @@ class FramePipeline:
             stop_event.set()
             source.join(timeout=2.0)
             sink.join(timeout=3.0)
+            presence_logger.close()
+            stats.emitted_events = presence_logger.emitted_records
             if self.cfg.gallery.persist_gallery or self.cfg.gallery.gallery_path:
                 self.gallery.save(self.cfg.gallery.gallery_path)
 

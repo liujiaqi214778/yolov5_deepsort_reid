@@ -14,6 +14,7 @@
 - **特征唯一决定身份**：行人本质由视觉特征唯一决定；当分裂、交汇分离或周期心跳发现轨迹当前特征与原绑定身份差异过大时，立即推翻物理跟踪惯性并按新特征重新检索/分配身份，杜绝“重叠急停跟错人”与慢速换号。
 - **可配置大模型蒸馏轻量 ReID 注册表**：默认采用从 1.1B `DINOv2-g/14` 蒸馏的 `dinov2_vits14`，一行参数可切换 `MobileCLIP2-S0`、`TinyCLIP-8M`、`EVA-02-Tiny`、`TinyViT`、`DINOv3-ViT-S/16`、`OSNet` 或任意 `timm:<hf_model>` / `.onnx` 权重。
 - **按模型目录隔离的特征库自动加载与存储**：不同 ReID 模型的特征自动存放在各自模型目录 `weights/reid/<reid-arch>/gallery.npz` 下，启动时自动检测加载、结束时自动落盘并打印 `[Gallery Load]` / `[Gallery Store]` 日志，彻底避免切换模型后特征维度冲突。
+- **增量结构化轨迹台账输出（`人 - 时间段 - 摄像头ID`）**：运行期间以 JSON Lines（默认 `outputs/events.jsonl`）实时增量追加落盘每个行人的出现时间区间与摄像头标识（本地 MP4 默认 `camera_id=0`；行人离场超时立即 `flush` 一条记录，再次入镜自动生成新时段条目）。
 - **三级有界异步帧流水线 & 智能帧率控制**：`CaptureWorker`（实时流 `maxsize=2` 丢旧保新零积压 / 本地文件无损预取）→ `GPU/MPS Inference`（`roi_align` 批量切图）→ `SinkWorker`（异步渲染、单调时钟 `FramePacer` 原速控帧、MP4 录制与 FFmpeg 推流）。
 
 ---
@@ -43,10 +44,15 @@ ffmpeg -version
 
 ## 快速开始与使用指南
 
-### 1. 本地视频实时弹窗预览（默认 `YOLO26n` + `DINOv2-ViT-S/14`，自动原速节拍播放）
+### 1. 本地视频实时弹窗预览（默认 `YOLO26n` + `DINOv2-ViT-S/14`，自动增量输出 `outputs/events.jsonl`）
 
 ```bash
 uv run realtime-detect-reid --source ./demo.mp4 --display
+```
+
+增量生成的 `outputs/events.jsonl` 每行对应一条 `人 - 时间段 - 摄像头ID` 结构化记录（本地视频 `camera_id` 自动为 `0`）：
+```json
+{"person_id": 1, "start_time": "00:00:00.083", "end_time": "00:00:04.125", "duration_sec": 4.042, "camera_id": 0, "start_frame": 3, "end_frame": 100}
 ```
 
 ### 2. 切换不同大模型蒸馏 ReID 模型与检测器（导出结果 MP4）
@@ -198,6 +204,10 @@ uv run realtime-detect-reid \
 | `--rtsp-push` | `rtsp_push_url` | `None` | 启动后台 FFmpeg 进程实时推送至目标 RTSP / RTMP 地址 |
 | `--show-det-boxes` | `show_det_boxes` | `False` | 叠加绘制原始灰色检测框（便于调试对比检测与跟踪结果） |
 | `--log-interval` | `log_interval` | `100` | 终端打印实时 FPS、底库人数与 ReID 跳过率的帧间隔（`0` 静默） |
+| `--events-path` | `events_path` | `"outputs/events.jsonl"` | 增量保存 `人 - 时间段 - 摄像头ID` 结构化记录的 JSONL 文件路径 |
+| `--no-events` | `events_path=None` | `False` | 关闭增量结构化轨迹事件输出 |
+| `--camera-id` | `camera_id` | `None` *(MP4 默认 0)* | 写入事件记录的摄像头标识（本地视频文件自动输出 `0`，摄像头/流默认取设备编号或流地址，可手动指定） |
+| `--session-gap` | `session_gap_sec` | `1.5` | 行人离开画面超过多少秒后立即闭合当前出现时间段并增量 `flush` 落盘（后续重入将产生新时段条目） |
 
 ---
 
