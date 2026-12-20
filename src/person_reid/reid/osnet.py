@@ -8,6 +8,8 @@ Reference:
 
 from __future__ import annotations
 
+import hashlib
+import pickle
 from pathlib import Path
 import torch
 import torch.nn as nn
@@ -38,6 +40,20 @@ OSNET_PRETRAINED_URLS: dict[str, list[str]] = {
         "https://huggingface.co/kaiyangzhou/osnet/resolve/main/osnet_x0_25_msmt17_combineall_256x128_amsgrad_ep150_stp60_lr0.0015_b64_fb10_softmax_labelsmooth_flip_jitter.pth",
         "https://huggingface.co/kaiyangzhou/osnet/resolve/main/osnet_x0_25_imagenet.pth",
     ],
+}
+
+# SHA-256 of each official checkpoint (keyed by its cache file name). The official files are
+# legacy pre-PyTorch-1.6 pickles, which `weights_only=True` refuses to load; they may only be
+# unpickled after their content matches one of these pinned hashes.
+OSNET_PRETRAINED_SHA256: dict[str, str] = {
+    "osnet_x1_0_msmt17.pth": "48df972f72887b95cf3b43b3a07c3a7d2398381aea0f9cae64a7ef11d512b727",
+    "osnet_x1_0_imagenet.pth": "fe2d63f9157c28a4a8d8ca29bec12d5b2988ac0346d712025789ea9174968e79",
+    "osnet_x0_75_msmt17.pth": "9dcf5893a39e8a0d8988be1b106b27cbbc9c3b0756d14f2bf63ee2d9a0b89b96",
+    "osnet_x0_75_imagenet.pth": "37add23d2ebc7a22584203d6c22976fdda0f7f29c7b7d79257ac22ae20aec809",
+    "osnet_x0_5_msmt17.pth": "e96cbd20ee9cc3c6dcc0e8f4fbba8c8069d47647a5a96a59ce381fb785c54f68",
+    "osnet_x0_5_imagenet.pth": "f10ea9e26ee55b1a65cee3c6e88aa1ae105fe981af3e37692fa68a72fc64bf8e",
+    "osnet_x0_25_msmt17.pth": "cf55163d78fc44c62c82f85ab62d39f10438679b5abe8c698ae08cfa84aa6e18",
+    "osnet_x0_25_imagenet.pth": "f54941a66bad4ddd07f2907f498c810ce639ce7a1abeaf2a151f8da118d84693",
 }
 
 
@@ -211,6 +227,28 @@ def _clean_state_dict(raw_ckpt: dict) -> dict[str, torch.Tensor]:
     return cleaned
 
 
+def _sha256(path: str | Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _load_checkpoint(path: str | Path, trusted_legacy: bool) -> dict:
+    """Load a checkpoint, falling back to full unpickling only for trusted legacy files."""
+    try:
+        return torch.load(path, map_location="cpu", weights_only=True)
+    except pickle.UnpicklingError:
+        if not trusted_legacy:
+            raise RuntimeError(
+                f"'{path}' is a legacy (pre-PyTorch-1.6) checkpoint that requires "
+                f"weights_only=False. Its content does not match a known official OSNet "
+                f"checkpoint; re-save it with torch.save or pass it via --reid-weights."
+            ) from None
+        return torch.load(path, map_location="cpu", weights_only=False)
+
+
 def build_osnet(
     arch: str = "osnet_x1_0",
     weights_path: str | None = None,
@@ -224,32 +262,32 @@ def build_osnet(
     model = OSNet(blocks_per_stage=[2, 2, 2], channels=OSNET_CONFIGS[arch], feature_dim=512)
 
     if weights_path:
-        ckpt = torch.load(weights_path, map_location="cpu", weights_only=True)
+        # User-supplied local file: the user chose to trust it.
+        ckpt = _load_checkpoint(weights_path, trusted_legacy=True)
         model.load_state_dict(_clean_state_dict(ckpt), strict=False)
     elif pretrained:
         cache_path = Path(cache_dir)
         cache_path.mkdir(parents=True, exist_ok=True)
         loaded = False
+        errors: list[str] = []
         for idx, url in enumerate(OSNET_PRETRAINED_URLS[arch]):
             tag = "msmt17" if idx == 0 else "imagenet"
             fname = f"{arch}_{tag}.pth"
             try:
-                ckpt = torch.hub.load_state_dict_from_url(
-                    url,
-                    model_dir=str(cache_path),
-                    file_name=fname,
-                    map_location="cpu",
-                    weights_only=True,
-                )
+                fpath = cache_path / fname
+                if not fpath.is_file() or _sha256(fpath) != OSNET_PRETRAINED_SHA256[fname]:
+                    torch.hub.download_url_to_file(url, str(fpath))
+                trusted = _sha256(fpath) == OSNET_PRETRAINED_SHA256[fname]
+                ckpt = _load_checkpoint(fpath, trusted_legacy=trusted)
                 model.load_state_dict(_clean_state_dict(ckpt), strict=False)
                 loaded = True
                 break
-            except Exception:
-                continue
+            except Exception as e:
+                errors.append(f"{fname}: {e}")
         if not loaded:
             raise RuntimeError(
-                f"Could not download pre-trained weights for {arch}. "
-                f"Provide local weights via --reid-weights."
+                f"Could not load pre-trained weights for {arch}:\n  " + "\n  ".join(errors)
+                + "\nProvide local weights via --reid-weights."
             )
 
     model.eval()
