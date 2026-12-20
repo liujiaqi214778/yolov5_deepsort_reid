@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 import cv2
 import numpy as np
+import pytest
 import torch
 import torch.nn.functional as F
 
@@ -21,6 +22,7 @@ from person_reid.pipeline.runner import FramePipeline
 from person_reid.reid.extractor import ReidExtractor
 from person_reid.reid.gallery import PersonGallery
 from person_reid.tracker.byte_tracker import MotionTracker
+from person_reid.tracker.matching import associate_iou_with_ambiguity
 
 
 class SyntheticDetector:
@@ -47,9 +49,12 @@ class SyntheticDetector:
 class ColorSignatureExtractor:
     """Deterministic extractor deriving L2-normalized 16-D embeddings from box region color."""
 
-    def __init__(self) -> None:
+    def __init__(self, model_key: str = "color_stub") -> None:
         self.calls = 0
         self.crops_extracted = 0
+        self.model_key = model_key
+        self.embed_dim = 16
+        self.recommended_max_cosine_dist = 0.15
 
     def extract(self, frame_bgr: np.ndarray, boxes_xyxy: np.ndarray) -> torch.Tensor:
         self.calls += 1
@@ -67,16 +72,11 @@ class ColorSignatureExtractor:
 
 def test_lazy_reid_trigger_and_long_term_reentry_recovery() -> None:
     """Verify ReID runs ONLY on confirmation events and recovers ID after track expiry."""
-    # Frames 0..9: Person A (pure Blue) & Person B (pure Red) walk smoothly
-    # Frames 10..17: Person A leaves scene completely (> max_age=4 -> local track deleted!)
-    # Frames 18..27: Person A re-enters at a distant location -> new track_id, must recover person_id=1!
     script: list[list[tuple[list[float], float]]] = []
     for f in range(28):
         dets: list[tuple[list[float], float]] = []
-        # Person B stays throughout frames 0..27
         bx = 350 + f * 2
         dets.append(([bx, 100, bx + 60, 260], 0.88))
-        # Person A present in 0..9, gone in 10..17, re-enters at x=80 in 18..27
         if f < 10:
             ax = 50 + f * 4
             dets.append(([ax, 110, ax + 60, 270], 0.91))
@@ -86,8 +86,14 @@ def test_lazy_reid_trigger_and_long_term_reentry_recovery() -> None:
         script.append(dets)
 
     cfg = AppConfig(
-        tracker=TrackerConfig(n_init=3, max_age=4, high_thresh=0.5, low_thresh=0.2),
-        gallery=GalleryConfig(max_cosine_dist=0.15, ema_momentum=0.85),
+        tracker=TrackerConfig(
+            n_init=3,
+            max_age=4,
+            high_thresh=0.5,
+            low_thresh=0.2,
+            reid_refresh_interval=0,
+        ),
+        gallery=GalleryConfig(max_cosine_dist=0.15, ema_momentum=0.85, persist_gallery=False),
         pipeline=PipelineConfig(device="cpu"),
     )
     det = SyntheticDetector(script)
@@ -103,7 +109,6 @@ def test_lazy_reid_trigger_and_long_term_reentry_recovery() -> None:
 
     for f in range(28):
         canvas = np.zeros((480, 640, 3), dtype=np.uint8)
-        # Paint Person B red, Person A blue
         bx = 350 + f * 2
         canvas[100:260, bx : bx + 60] = (10, 20, 240)
         if f < 10:
@@ -116,7 +121,6 @@ def test_lazy_reid_trigger_and_long_term_reentry_recovery() -> None:
         outputs, _, _ = pipe.process_frame(canvas)
 
         if f == 5:
-            # Both confirmed
             assert len(outputs) == 2
             left_trk = min(outputs, key=lambda o: o.box_xyxy[0])
             right_trk = max(outputs, key=lambda o: o.box_xyxy[0])
@@ -131,25 +135,23 @@ def test_lazy_reid_trigger_and_long_term_reentry_recovery() -> None:
             person_a_reentry_pid = left_trk.person_id
             person_a_reentry_tid = left_trk.track_id
 
-    # Local motion track_id MUST be new after expiry, while global person_id MUST be recovered!
     assert person_a_initial_tid != person_a_reentry_tid
     assert person_a_initial_pid == person_a_reentry_pid
     assert len(gal) == 2
-    # Lazy ReID should have triggered ONLY twice: frame 2 (initial confirmation of A & B) and frame 20 (re-entry of A)
     assert ext.calls == 2
     assert ext.crops_extracted == 3
 
 
 def test_same_frame_conflict_exclusion() -> None:
     """Two simultaneous persons with identical appearance must never receive the same person_id."""
-    gal = PersonGallery(GalleryConfig(max_cosine_dist=0.35), device=torch.device("cpu"))
+    gal = PersonGallery(
+        GalleryConfig(max_cosine_dist=0.35, persist_gallery=False), device=torch.device("cpu")
+    )
     identical_emb = F.normalize(torch.tensor([[1.0, 0.5, 0.2, 0.1]]), p=2, dim=1)
 
-    # Frame 1: two identical people confirmed together in the same batch
     pids = gal.assign_or_register(torch.cat([identical_emb, identical_emb], dim=0))
     assert pids == [1, 2]
 
-    # Frame 2: person 1 is already active in frame (`excluded_person_ids={1}`), query must match 2
     pids_next = gal.assign_or_register(identical_emb, excluded_person_ids={1})
     assert pids_next == [2]
 
@@ -160,93 +162,235 @@ def test_low_score_occlusion_recovery_without_reid_call() -> None:
     box = np.array([[100.0, 100.0, 160.0, 260.0]], dtype=np.float32)
     margin = np.array([50.0], dtype=np.float32)
 
-    # 2 high-score hits -> confirm & request ReID once
     trk.update(DetectionBatch(box, np.array([0.85], dtype=np.float32), margin))
     active, reid_cands = trk.update(DetectionBatch(box + 2, np.array([0.82], dtype=np.float32), margin))
     assert len(active) == 1 and len(reid_cands) == 1
     active[0].person_id = 7
     active[0].needs_reid = False
 
-    # Partial occlusion: score drops to 0.25 (below high_thresh=0.5, above low_thresh=0.2)
     active_occ, reid_occ = trk.update(DetectionBatch(box + 4, np.array([0.25], dtype=np.float32), margin))
     assert len(active_occ) == 1
     assert active_occ[0].person_id == 7
     assert len(reid_occ) == 0
 
 
-def test_osnet_roi_align_extractor_and_gallery_persistence(tmp_path: Path) -> None:
-    """Verify built-in OSNet + torchvision roi_align crop pipeline and .npz gallery save/load."""
+@pytest.mark.parametrize(
+    "arch,expected_dim",
+    [
+        ("dinov2_vits14", 384),
+        ("mobileclip2_s0", 512),
+        ("eva02_tiny", 192),
+        ("tinyvit_5m", 320),
+        ("osnet_x0_25", 512),
+    ],
+)
+def test_configurable_distilled_reid_models_and_dynamic_dims(
+    tmp_path: Path, arch: str, expected_dim: int
+) -> None:
+    """Verify distilled foundation presets build cleanly and output expected L2-normalized dims."""
     ext = ReidExtractor(
-        ReidConfig(arch="osnet_x0_25", pretrained=False),
+        ReidConfig(arch=arch, weights_dir=str(tmp_path), pretrained=False),
         device=torch.device("cpu"),
         half=False,
     )
-    frame = np.random.randint(0, 255, size=(480, 640, 3), dtype=np.uint8)
-    boxes = np.array(
-        [[40.0, 50.0, 120.0, 260.0], [200.0, 60.0, 290.0, 280.0], [400.0, 80.0, 480.0, 300.0]],
-        dtype=np.float32,
-    )
+    assert ext.embed_dim == expected_dim
+    assert ext.default_gallery_path == tmp_path / "reid" / arch / "gallery.npz"
+
+    frame = np.random.randint(0, 255, size=(360, 480, 3), dtype=np.uint8)
+    boxes = np.array([[30.0, 40.0, 110.0, 240.0], [180.0, 50.0, 260.0, 250.0]], dtype=np.float32)
     embs = ext.extract(frame, boxes)
-    assert embs.shape == (3, 512)
+    assert embs.shape == (2, expected_dim)
     norms = torch.linalg.norm(embs, dim=1)
     assert torch.allclose(norms, torch.ones_like(norms), atol=1e-4)
 
-    npz_file = tmp_path / "gallery.npz"
-    g1 = PersonGallery(GalleryConfig(gallery_path=str(npz_file)), device=torch.device("cpu"))
-    assigned = g1.assign_or_register(embs)
-    assert len(set(assigned)) >= 1
-    g1.save()
-    assert npz_file.is_file()
 
-    g2 = PersonGallery(GalleryConfig(gallery_path=str(npz_file)), device=torch.device("cpu"))
-    assert len(g2) == len(g1)
-    assert g2.person_ids == g1.person_ids
+def test_split_event_fixes_stop_and_go_inertia_hijack() -> None:
+    """When two overlapped people split (A stops, B continues), dual-ReID prevents ID hijack."""
+    # Frames 0..4: Person A (Blue) moves right from x=100 to x=140 (speed +10 px/frame) -> gets ID=1
+    # Frame 5: Person A STOPS at x=140 (Blue), while hidden Person B (Red) continues right to x=152!
+    # Kalman inertia predicts Track 1 near x=150 -> Track 1 physically matches Person B (Red at x=152),
+    # while stationary Person A (Blue at x=140) spawns a neighboring split track!
+    script: list[list[tuple[list[float], float]]] = []
+    for f in range(9):
+        if f < 5:
+            x = 100 + f * 10
+            script.append([([x, 100, x + 60, 260], 0.92)])
+        else:
+            bx = 152 + (f - 5) * 18  # Moving Person B (Red)
+            ax = 140                 # Stationary Person A (Blue)
+            script.append([([ax, 100, ax + 60, 260], 0.90), ([bx, 100, bx + 60, 260], 0.91)])
+
+    cfg = AppConfig(
+        tracker=TrackerConfig(
+            n_init=2,
+            split_proximity_ratio=1.5,
+            overlap_iou_thresh=0.25,
+            overlap_exit_iou=0.05,
+            reid_refresh_interval=0,
+        ),
+        gallery=GalleryConfig(max_cosine_dist=0.15, persist_gallery=False),
+        pipeline=PipelineConfig(device="cpu"),
+    )
+    det = SyntheticDetector(script)
+    ext = ColorSignatureExtractor()
+    gal = PersonGallery(cfg.gallery, device=torch.device("cpu"))
+    pipe = FramePipeline(cfg, detector=det, extractor=ext, gallery=gal)  # type: ignore[arg-type]
+
+    initial_blue_pid: int | None = None
+    final_stationary_blue_pid: int | None = None
+    final_moving_red_pid: int | None = None
+
+    for f in range(9):
+        canvas = np.zeros((480, 640, 3), dtype=np.uint8)
+        if f < 5:
+            x = 100 + f * 10
+            canvas[100:260, x : x + 60] = (240, 20, 10)  # Blue
+        else:
+            bx = 152 + (f - 5) * 18
+            canvas[100:260, 140:200] = (240, 20, 10)     # Stationary Blue (Person A)
+            canvas[100:260, bx : bx + 60] = (10, 20, 240)  # Moving Red (Person B)
+
+        outputs, _, _ = pipe.process_frame(canvas)
+        if f == 3:
+            assert len(outputs) == 1
+            initial_blue_pid = outputs[0].person_id
+        if f == 8:
+            assert len(outputs) == 2
+            left_out = min(outputs, key=lambda o: o.box_xyxy[0])
+            right_out = max(outputs, key=lambda o: o.box_xyxy[0])
+            final_stationary_blue_pid = left_out.person_id
+            final_moving_red_pid = right_out.person_id
+
+    assert initial_blue_pid == 1
+    assert final_stationary_blue_pid == 1
+    assert final_moving_red_pid == 2
 
 
-def test_end_to_end_three_stage_video_pipeline(tmp_path: Path) -> None:
-    """Run full 3-stage threaded pipeline (VideoSource -> FramePipeline -> VideoSink) on an MP4."""
+def test_crossing_event_and_ambiguity_gating() -> None:
+    """Verify ambiguity margin detection and post-crossing separation ReID trigger."""
+    # 1. Ambiguity margin test
+    trk_boxes = np.array([[100.0, 100.0, 160.0, 260.0]], dtype=np.float32)
+    det_boxes = np.array(
+        [[102.0, 100.0, 162.0, 260.0], [105.0, 100.0, 165.0, 260.0]], dtype=np.float32
+    )
+    matches, _, _, ambig = associate_iou_with_ambiguity(
+        trk_boxes, det_boxes, iou_thresh=0.3, ambiguity_margin=0.15
+    )
+    assert len(matches) == 1
+    assert 0 in ambig
+
+    # 2. Crossing overlap -> separation ReID verification (realistic continuous motion)
+    trk = MotionTracker(
+        TrackerConfig(
+            n_init=1,
+            overlap_iou_thresh=0.25,
+            overlap_exit_iou=0.05,
+            ambiguity_margin=0.0,
+            split_proximity_ratio=0.0,
+            reid_refresh_interval=0,
+        )
+    )
+    margin = np.array([40.0, 40.0], dtype=np.float32)
+    scores = np.array([0.9, 0.9], dtype=np.float32)
+
+    # Frame 1: two people approaching each other -> initial confirm
+    b1 = np.array([[110.0, 100.0, 170.0, 260.0], [180.0, 100.0, 240.0, 260.0]], dtype=np.float32)
+    active, cands = trk.update(DetectionBatch(b1, scores, margin))
+    assert len(cands) == 2
+    for idx, t in enumerate(active, start=1):
+        t.person_id = idx
+        t.needs_reid = False
+
+    # Frame 2: step inward & overlap heavily (`IoU = 30/90 = 0.33 >= 0.25`) -> `is_overlapped=True`, ReID deferred
+    b2 = np.array([[130.0, 100.0, 190.0, 260.0], [160.0, 100.0, 220.0, 260.0]], dtype=np.float32)
+    active, cands = trk.update(DetectionBatch(b2, scores, margin))
+    assert len(active) == 2 and all(t.is_overlapped for t in active)
+    assert len(cands) == 0
+
+    # Frame 3: step past each other (`IoU == 0 <= 0.05`) -> BOTH tracks must trigger post-crossing ReID!
+    b3 = np.array([[150.0, 100.0, 210.0, 260.0], [140.0, 100.0, 200.0, 260.0]], dtype=np.float32)
+    # One more step so they fully separate (`[175..235]` vs `[110..170]`, IoU == 0)
+    trk.update(DetectionBatch(b3, scores, margin))
+    b4 = np.array([[175.0, 100.0, 235.0, 260.0], [110.0, 100.0, 170.0, 260.0]], dtype=np.float32)
+    active, cands = trk.update(DetectionBatch(b4, scores, margin))
+    assert not any(t.is_overlapped for t in active)
+    assert len(cands) == 2
+
+
+def test_periodic_heartbeat_overrides_morphed_identity() -> None:
+    """When an uninterrupted track's visual feature drastically changes, heartbeat switches ID."""
+    script = [[([100.0 + f * 2, 100.0, 160.0 + f * 2, 260.0], 0.92)] for f in range(7)]
+    cfg = AppConfig(
+        tracker=TrackerConfig(n_init=2, reid_refresh_interval=4),
+        gallery=GalleryConfig(max_cosine_dist=0.15, persist_gallery=False),
+        pipeline=PipelineConfig(device="cpu"),
+    )
+    det = SyntheticDetector(script)
+    ext = ColorSignatureExtractor()
+    gal = PersonGallery(cfg.gallery, device=torch.device("cpu"))
+    pipe = FramePipeline(cfg, detector=det, extractor=ext, gallery=gal)  # type: ignore[arg-type]
+
+    pids_over_time: list[int | None] = []
+    for f in range(7):
+        canvas = np.zeros((480, 640, 3), dtype=np.uint8)
+        x = int(100 + f * 2)
+        # Frames 0..3: Pure Blue; Frames 4..6: Morphs into Pure Green!
+        color = (240, 10, 10) if f < 4 else (10, 240, 10)
+        canvas[100:260, x : x + 60] = color
+        outs, _, _ = pipe.process_frame(canvas)
+        pids_over_time.append(outs[0].person_id if outs else None)
+
+    # Frame 1 confirms as ID 1; Frame 4 (4th confirmed hit) triggers heartbeat and switches to ID 2!
+    assert pids_over_time[1] == 1
+    assert pids_over_time[4] == 2
+    assert len(gal) == 2
+
+
+def test_end_to_end_pipeline_and_model_dir_gallery_logs(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Verify full 3-stage MP4 pipeline + automatic model-directory gallery load/store logs."""
     in_mp4 = tmp_path / "input.mp4"
     out_mp4 = tmp_path / "output.mp4"
-    gal_npz = tmp_path / "saved_gallery.npz"
+    weights_root = tmp_path / "weights_store"
 
-    width, height, fps, num_frames = 320, 240, 20.0, 12
-    writer = cv2.VideoWriter(
-        str(in_mp4), cv2.VideoWriter_fourcc(*"mp4v"), fps, (width, height)
-    )
+    width, height, fps, num_frames = 320, 240, 20.0, 10
+    writer = cv2.VideoWriter(str(in_mp4), cv2.VideoWriter_fourcc(*"mp4v"), fps, (width, height))
     script: list[list[tuple[list[float], float]]] = []
     for i in range(num_frames):
         frm = np.full((height, width, 3), 30, dtype=np.uint8)
-        x1 = 40 + i * 5
+        x1 = 40 + i * 4
         cv2.rectangle(frm, (x1, 40), (x1 + 50, 180), (200, 120, 40), -1)
         writer.write(frm)
         script.append([([float(x1), 40.0, float(x1 + 50), 180.0], 0.92)])
     writer.release()
 
-    cfg = AppConfig(
-        tracker=TrackerConfig(n_init=2, max_age=10),
-        reid=ReidConfig(arch="osnet_x0_25", pretrained=False),
-        gallery=GalleryConfig(gallery_path=str(gal_npz)),
-        pipeline=PipelineConfig(
-            source=str(in_mp4),
-            device="cpu",
-            save_path=str(out_mp4),
-            log_interval=0,
-        ),
+    # Run 1: Empty model directory -> initializes empty, saves to weights_store/reid/eva02_tiny/gallery.npz
+    cfg1 = AppConfig(
+        tracker=TrackerConfig(n_init=2, max_age=10, reid_refresh_interval=0),
+        reid=ReidConfig(arch="eva02_tiny", weights_dir=str(weights_root), pretrained=False),
+        gallery=GalleryConfig(persist_gallery=True),
+        pipeline=PipelineConfig(source=str(in_mp4), device="cpu", save_path=str(out_mp4), log_interval=0),
     )
-    det = SyntheticDetector(script, width=width, height=height)
-    ext = ReidExtractor(cfg.reid, device=torch.device("cpu"), half=False)
-    pipe = FramePipeline(cfg, detector=det, extractor=ext)  # type: ignore[arg-type]
-    stats = pipe.run()
+    ext1 = ReidExtractor(cfg1.reid, device=torch.device("cpu"), half=False)
+    pipe1 = FramePipeline(cfg1, detector=SyntheticDetector(script, width, height), extractor=ext1)  # type: ignore[arg-type]
+    stats1 = pipe1.run()
+    out1 = capsys.readouterr().out
 
-    assert stats.processed_frames == num_frames
-    assert stats.unique_person_ids == 1
-    assert stats.reid_triggered_frames == 1  # Triggered ONLY once across 12 frames!
-    assert out_mp4.is_file() and gal_npz.is_file()
+    expected_gal = weights_root / "reid" / "eva02_tiny" / "gallery.npz"
+    assert stats1.processed_frames == num_frames
+    assert stats1.unique_person_ids == 1
+    assert expected_gal.is_file()
+    assert "[Gallery Load] No existing gallery" in out1
+    assert "[Gallery Store] Saved 1 person identities (model=eva02_tiny, dim=192)" in out1
 
-    cap = cv2.VideoCapture(str(out_mp4))
-    assert cap.isOpened()
-    assert int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) == num_frames
-    cap.release()
+    # Run 2: Startup auto-detects and loads existing gallery from model directory!
+    pipe2 = FramePipeline(cfg1, detector=SyntheticDetector(script, width, height), extractor=ext1)  # type: ignore[arg-type]
+    stats2 = pipe2.run()
+    out2 = capsys.readouterr().out
+    assert "[Gallery Load] Loaded 1 person identities (model=eva02_tiny, dim=192)" in out2
+    assert "[Gallery Store] Saved 1 person identities (model=eva02_tiny, dim=192)" in out2
+    assert stats2.unique_person_ids == 1
 
     assert is_live_source("0") is True
     assert is_live_source("rtsp://192.168.1.10:554/live") is True

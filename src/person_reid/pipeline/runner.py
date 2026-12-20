@@ -68,7 +68,18 @@ class FramePipeline:
             else ReidExtractor(cfg.reid, device=self.device, half=cfg.pipeline.half)
         )
         self.gallery = (
-            gallery if gallery is not None else PersonGallery(cfg.gallery, device=self.device)
+            gallery
+            if gallery is not None
+            else PersonGallery(
+                cfg.gallery,
+                device=self.device,
+                model_key=getattr(self.extractor, "model_key", cfg.reid.arch),
+                embed_dim=getattr(self.extractor, "embed_dim", None),
+                default_gallery_path=getattr(self.extractor, "default_gallery_path", None),
+                default_max_cosine_dist=getattr(
+                    self.extractor, "recommended_max_cosine_dist", 0.32
+                ),
+            )
         )
 
     def process_frame(self, frame_bgr: np.ndarray) -> tuple[list[TrackOutput], DetectionBatch, int]:
@@ -91,9 +102,12 @@ class FramePipeline:
                 if t.person_id is not None and t.track_id not in candidate_ids
             }
             query_boxes = np.stack([t.last_det_box for t in reid_candidates], axis=0)
+            allow_ema = [not t.is_overlapped for t in reid_candidates]
             embeddings = self.extractor.extract(frame_bgr, query_boxes)
             assigned_pids = self.gallery.assign_or_register(
-                embeddings, excluded_person_ids=occupied_pids
+                embeddings,
+                excluded_person_ids=occupied_pids,
+                allow_ema_mask=allow_ema,
             )
             for trk, pid in zip(reid_candidates, assigned_pids):
                 trk.person_id = pid
@@ -237,7 +251,7 @@ class FramePipeline:
             stop_event.set()
             source.join(timeout=2.0)
             sink.join(timeout=3.0)
-            if self.cfg.gallery.gallery_path:
+            if self.cfg.gallery.persist_gallery or self.cfg.gallery.gallery_path:
                 self.gallery.save(self.cfg.gallery.gallery_path)
 
         if infer_error:

@@ -41,18 +41,20 @@ def compute_edge_margins(boxes_xyxy: np.ndarray, width: int, height: int) -> np.
 
 
 class PersonDetector:
-    """Modern YOLO detector filtering strictly for COCO class 0 (person)."""
+    """Modern person detector supporting YOLO (YOLO26/11/12/v10/v9/v8) and RT-DETR."""
 
     PERSON_CLASS_ID = 0
 
     def __init__(self, cfg: DetectorConfig, device: torch.device, half: bool = True) -> None:
-        from ultralytics import YOLO
+        from pathlib import Path
+        from ultralytics import RTDETR, YOLO
         from ultralytics.cfg import get_cfg
 
         self.cfg = cfg
         self.device = device
         self.use_half = bool(half and device.type == "cuda")
-        self.model = YOLO(cfg.weights)
+        stem = Path(cfg.weights).stem.lower()
+        self.model = RTDETR(cfg.weights) if stem.startswith("rtdetr") else YOLO(cfg.weights)
         # Ultralytics >= 8.4 replaced the deprecated `half=True` flag with the unified `quantize`
         # (16 = FP16) argument; older releases only understand `half`.
         self._fp16_arg = "quantize" if "quantize" in vars(get_cfg()) else "half"

@@ -11,6 +11,7 @@ dependencies = [
     "numpy>=1.26.0",
     "opencv-python>=4.9.0",
     "scipy>=1.11.0",
+    "timm>=1.0.9",
     "torch>=2.4.0",
     "torchvision>=0.19.0",
     "ultralytics>=8.3.0",

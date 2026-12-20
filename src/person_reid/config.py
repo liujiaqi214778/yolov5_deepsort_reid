@@ -23,7 +23,7 @@ def resolve_device(requested: str = "auto") -> torch.device:
 
 @dataclass(slots=True)
 class DetectorConfig:
-    """YOLO person detector configuration."""
+    """Configurable person detector (YOLO26/11/12/v10/v9/v8 & RT-DETR) configuration."""
 
     weights: str = "yolo26n.pt"
     img_size: int = 640
@@ -34,7 +34,7 @@ class DetectorConfig:
 
 @dataclass(slots=True)
 class TrackerConfig:
-    """Frame-to-frame motion tracker (ByteTrack two-stage Kalman + IoU) configuration."""
+    """Pure-motion tracker (ByteTrack + Kalman) and event-triggered ReID gating configuration."""
 
     high_thresh: float = 0.50
     low_thresh: float = 0.20
@@ -43,31 +43,37 @@ class TrackerConfig:
     tentative_iou_thresh: float = 0.30
     n_init: int = 3
     max_age: int = 30
+    ambiguity_margin: float = 0.10
+    split_proximity_ratio: float = 1.20
+    overlap_iou_thresh: float = 0.25
+    overlap_exit_iou: float = 0.05
     reid_min_edge_margin: float = 8.0
     reid_edge_grace_hits: int = 5
     reid_verify_lost_frames: int = 15
-    reid_refresh_interval: int = 0
+    reid_refresh_interval: int = 60
 
 
 @dataclass(slots=True)
 class ReidConfig:
-    """Event-triggered ReID feature extractor configuration."""
+    """Configurable distilled foundation / lightweight ReID feature extractor configuration."""
 
-    arch: str = "osnet_x1_0"
+    arch: str = "dinov2_vits14"
     weights_path: str | None = None
+    weights_dir: str = "weights"
     pretrained: bool = True
-    input_height: int = 256
-    input_width: int = 128
+    input_height: int | None = None
+    input_width: int | None = None
 
 
 @dataclass(slots=True)
 class GalleryConfig:
-    """Dynamic open-set Person ID feature gallery configuration."""
+    """Model-scoped dynamic Person ID feature gallery configuration."""
 
-    max_cosine_dist: float = 0.32
+    max_cosine_dist: float | None = None
     ema_momentum: float = 0.85
     max_identities: int = 1000
     gallery_path: str | None = None
+    persist_gallery: bool = True
 
 
 @dataclass(slots=True)
