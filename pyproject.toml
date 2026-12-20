@@ -1,0 +1,35 @@
+[project]
+name = "realtime-detect-reid"
+version = "0.2.0"
+description = "Minimalist real-time detection, tracking, and ReID framework with async frame pipeline"
+readme = "README.md"
+authors = [
+    { name = "liujiaqi", email = "jqliu0724@gmail.com" }
+]
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=1.26.0",
+    "opencv-python>=4.9.0",
+    "scipy>=1.11.0",
+    "torch>=2.4.0",
+    "torchvision>=0.19.0",
+    "ultralytics>=8.3.0",
+]
+
+[project.optional-dependencies]
+onnx = [
+    "onnxruntime>=1.18.0",
+]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[project.scripts]
+realtime-detect-reid = "person_reid.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.8.0,<0.15.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "person_reid"
