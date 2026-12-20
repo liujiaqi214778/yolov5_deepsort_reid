@@ -116,7 +116,7 @@ OpenCV 的 `VideoCapture.read()` 和 `VideoWriter.write()` 只是编解码迭代
 ## 5. 二次开发与迭代指南
 
 1. **接入自定义训练的 ReID 模型（替代旧版 FastReID 依赖）**：
-   - 你在任何现代训练框架（如 `CLIP-ReID`、`SOLIDER`、`TransReID`、`Torchreid` 或旧版 `FastReID`）训练好的模型，只需导出为 **TorchScript (`.ts` / `.jit.pt`)** 或 **ONNX (`.onnx`)**，启动时传入 `--reid-weights path/to/model.onnx` 即可无缝接入 GPU `roi_align` 流水线，无需改动业务代码。
+   - 你在任何现代训练框架（如 `CLIP-ReID`、`SOLIDER`、`TransReID`、`Torchreid` 或旧版 `FastReID`）训练好的模型，只需导出为 **TorchScript (`.ts` / `.jit.pt`)** 或 **ONNX (`.onnx`)**，启动时传入 `--reid-weights path/to/model.onnx` 即可无缝接入 GPU `roi_align` 流水线，无需改动业务代码。注意：PyTorch `2.16` 起已移除 `torch.jit`，TorchScript 权重仅支持 PyTorch `< 2.16`；在更新的 PyTorch 上请改用 `.pth` 或动态 batch 的 `.onnx`。
 2. **调整 ReID 触发策略**：
    - 直接编辑 [`src/person_reid/tracker/byte_tracker.py`](../src/person_reid/tracker/byte_tracker.py) 中 `Track.update()` 与 `MotionTracker.update()` 末尾的 `reid_candidates` 筛选条件（例如增加基于框面积突变的遮挡检测触发）。
 3. **扩展多摄像头跨镜联防（MTMC）**：

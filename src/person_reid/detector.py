@@ -47,11 +47,15 @@ class PersonDetector:
 
     def __init__(self, cfg: DetectorConfig, device: torch.device, half: bool = True) -> None:
         from ultralytics import YOLO
+        from ultralytics.cfg import get_cfg
 
         self.cfg = cfg
         self.device = device
         self.use_half = bool(half and device.type == "cuda")
         self.model = YOLO(cfg.weights)
+        # Ultralytics >= 8.4 replaced the deprecated `half=True` flag with the unified `quantize`
+        # (16 = FP16) argument; older releases only understand `half`.
+        self._fp16_arg = "quantize" if "quantize" in vars(get_cfg()) else "half"
 
     @torch.inference_mode()
     def detect(self, frame_bgr: np.ndarray) -> DetectionBatch:
@@ -64,7 +68,7 @@ class PersonDetector:
             iou=self.cfg.iou_thres,
             classes=[self.PERSON_CLASS_ID],
             device=str(self.device),
-            half=self.use_half,
+            **({self._fp16_arg: 16} if self.use_half else {}),
             verbose=False,
         )
         if not results or results[0].boxes is None or len(results[0].boxes) == 0:

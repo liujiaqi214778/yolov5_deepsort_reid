@@ -50,6 +50,13 @@ class ReidExtractor:
         elif weights_suffix in (".ts", ".torchscript") or (
             cfg.weights_path and cfg.weights_path.endswith(".jit.pt")
         ):
+            if not hasattr(torch.jit, "load"):
+                # PyTorch 2.16 removed TorchScript (torch.jit.load/script/trace).
+                raise RuntimeError(
+                    f"TorchScript weights '{cfg.weights_path}' cannot be loaded: "
+                    f"PyTorch {torch.__version__} has removed torch.jit. Export the ReID model "
+                    f"to .onnx (or use a .pth checkpoint) instead."
+                )
             self.model = torch.jit.load(cfg.weights_path, map_location=device)
             self.model.eval()
             if self.use_half:

@@ -91,6 +91,7 @@ uv run realtime-detect-reid \
   --save-path ./outputs/custom_out.mp4
 ```
 
+> **TorchScript 兼容性说明**：PyTorch `2.16` 起已移除 `torch.jit`，`.ts` / `.jit.pt` 权重仅能在 PyTorch `< 2.16` 下加载。在 PyTorch `>= 2.16`（本项目当前锁定的版本）上请使用 `.pth` 或 `.onnx`，ONNX 需导出为动态 batch（输入 `(batch, 3, 256, 128)`）。
 ### 常用命令行参数一览
 
 | 参数 | 默认值 | 说明 |
