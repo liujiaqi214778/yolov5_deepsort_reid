@@ -6,19 +6,39 @@ from dataclasses import dataclass, field
 import torch
 
 
+FP16_ACCELERATOR_TYPES: frozenset[str] = frozenset({"cuda", "mps", "xpu"})
+
+
 def resolve_device(requested: str = "auto") -> torch.device:
-    """Resolve 'auto' to CUDA, Apple MPS, or CPU."""
+    """Resolve 'auto' via `torch.accelerator` (covering CUDA, ROCm, MPS, Intel XPU) or CPU."""
     if requested and requested != "auto":
-        if requested.startswith("cuda") and not torch.cuda.is_available():
+        req_type = requested.partition(":")[0]
+        if req_type == "cuda" and not torch.cuda.is_available():
             return torch.device("cpu")
-        if requested == "mps" and not torch.backends.mps.is_available():
+        if req_type == "mps" and not torch.backends.mps.is_available():
+            return torch.device("cpu")
+        if req_type == "xpu" and not (hasattr(torch, "xpu") and torch.xpu.is_available()):
             return torch.device("cpu")
         return torch.device(requested)
+
+    # PyTorch >= 2.6 unified accelerator discovery (covers cuda, rocm/hip, mps, xpu, etc.)
+    if hasattr(torch, "accelerator") and torch.accelerator.is_available():
+        acc = torch.accelerator.current_accelerator()
+        if acc is not None:
+            return torch.device(f"{acc.type}:0") if acc.type in {"cuda", "xpu"} and acc.index is None else acc
+
     if torch.cuda.is_available():
         return torch.device("cuda:0")
+    if hasattr(torch, "xpu") and torch.xpu.is_available():
+        return torch.device("xpu:0")
     if torch.backends.mps.is_available():
         return torch.device("mps")
     return torch.device("cpu")
+
+
+def supports_fp16(device: torch.device) -> bool:
+    """Return True if `device` natively accelerates FP16 (`cuda`, `rocm/cuda`, `mps`, `xpu`)."""
+    return device.type in FP16_ACCELERATOR_TYPES
 
 
 @dataclass(slots=True)

@@ -14,7 +14,7 @@ import torch
 import torch.nn.functional as F
 from torchvision.ops import roi_align
 
-from person_reid.config import ReidConfig
+from person_reid.config import ReidConfig, supports_fp16
 from person_reid.reid.models import build_reid_backbone, resolve_model_dir
 
 
@@ -24,7 +24,7 @@ class ReidExtractor:
     def __init__(self, cfg: ReidConfig, device: torch.device, half: bool = True) -> None:
         self.cfg = cfg
         self.device = device
-        self.use_half = bool(half and device.type == "cuda")
+        self.use_half = bool(half and supports_fp16(device))
 
         self.model_key, self.model_dir = resolve_model_dir(
             arch=cfg.arch,

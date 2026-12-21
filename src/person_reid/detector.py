@@ -6,7 +6,7 @@ from dataclasses import dataclass
 import numpy as np
 import torch
 
-from person_reid.config import DetectorConfig
+from person_reid.config import DetectorConfig, supports_fp16
 
 
 @dataclass(slots=True)
@@ -52,7 +52,7 @@ class PersonDetector:
 
         self.cfg = cfg
         self.device = device
-        self.use_half = bool(half and device.type == "cuda")
+        self.use_half = bool(half and supports_fp16(device))
         stem = Path(cfg.weights).stem.lower()
         self.model = RTDETR(cfg.weights) if stem.startswith("rtdetr") else YOLO(cfg.weights)
         # Ultralytics >= 8.4 replaced the deprecated `half=True` flag with the unified `quantize`

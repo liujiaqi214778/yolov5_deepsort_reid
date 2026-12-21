@@ -101,6 +101,47 @@ uv run realtime-detect-reid \
 
 ---
 
+## 四大硬件平台纯 Python 加速指南（CUDA / ROCm / Apple MPS / Intel XPU）
+
+本项目默认已通过 `torch.accelerator` 自动发现底层硬件，并在 **NVIDIA CUDA、AMD ROCm、Apple MPS、Intel XPU** 四大加速平台上**默认开启 `FP16` 半精度推理**。在不脱离纯 Python 环境的前提下，各平台可按以下方式进一步榨干硬件性能（检测模型占每帧 80%+ 算力，优先加速检测器收益最大）：
+
+### 1. NVIDIA GPU（`CUDA`）
+- **开箱状态**：默认自动启用 `cuda:0` + Tensor Core `FP16`。
+- **纯 Python 进阶加速（TensorRT `.engine`）**：在 Python 环境安装 `tensorrt` 后直接导出 `.engine`，`Ultralytics AutoBackend` 会在 Python 内自动切换至 TensorRT C++ 运行时执行算子融合：
+  ```bash
+  uv pip install tensorrt
+  uv run --no-sync yolo export model=yolo26n.pt format=engine half=True
+  uv run --no-sync realtime-detect-reid --detector-weights yolo26n.engine --source ./demo.mp4
+  ```
+
+### 2. AMD GPU（`ROCm` / HIP）
+- **开箱状态**：PyTorch 的 ROCm 版本复用 `cuda` 设备命名空间（`device.type == "cuda"`，`torch.version.hip` 非空）。在 Linux 安装对应 ROCm 版 `torch` / `torchvision` wheel 后，框架**自动启用 `cuda:0` + AMD Matrix Core / WMMA `FP16` 半精度**，无需改任何参数。
+- **纯 Python 进阶加速**：对于固定尺寸输入模型可使用 PyTorch Inductor（内置 ROCm Triton 后端）做算子融合，或导出 `.onnx` 搭配 `onnxruntime-rocm`（`ROCMExecutionProvider` / `MIGraphXExecutionProvider`）。
+
+### 3. Apple Silicon M 系列芯片（`MPS` + `CoreML` 神经网络引擎 ANE）
+- **开箱状态**：默认自动启用 `mps` + Metal GPU `FP16`。
+- **纯 Python 进阶加速（CoreML `.mlpackage` 唤醒 ANE 异构分流）**：PyTorch `mps` 仅能调用苹果 GPU，无法调用专门加速矩阵/卷积的 **Apple Neural Engine (ANE)**。导出为 `.mlpackage` 后，`Ultralytics` 在 Python 内通过 `coremltools` 底层桥接苹果系统级 `CoreML.framework`，将每帧必跑的检测模型卸载到 **ANE (`CPU_AND_NE`)** 执行，同时把 Metal GPU 留给按需触发的 ReID 模型：
+  ```bash
+  # 注：截至 coremltools 9.0，官方仅提供 Python <= 3.13 的 macOS arm64 原生 C++ 扩展轮子
+  # （在 Python 3.14 下 pip 会回退安装缺少 BlobWriter / libcoremlpython 的纯 Python 轮子）。
+  # 若需体验 CoreML ANE 加速，可在 Python 3.12/3.13 虚拟环境下执行：
+  uv venv --python 3.13 .venv-coreml && source .venv-coreml/bin/activate
+  uv pip install -e . coremltools
+  yolo export model=yolo26n.pt format=coreml half=True
+  realtime-detect-reid --detector-weights yolo26n.mlpackage --source ./demo.mp4
+  ```
+
+### 4. Intel Arc 独显 / 至强 GPU / Core Ultra 核显（`Intel XPU`）
+- **开箱状态**：PyTorch `>= 2.4` 已原生内置 `xpu` 后端，`torch.accelerator` 会自动识别 `xpu:0` 并默认开启 Intel XMX 硬件 `FP16`。
+- **纯 Python 进阶加速（OpenVINO）**：安装纯 Python 包 `openvino` 并导出 IR 模型目录，`Ultralytics` 会通过 OpenVINO 运行时自动调用 Intel iGPU / dGPU（甚至酷睿 Ultra 内置的 `NPU`）：
+  ```bash
+  uv pip install openvino
+  uv run --no-sync yolo export model=yolo26n.pt format=openvino half=True
+  uv run --no-sync realtime-detect-reid --detector-weights yolo26n_openvino_model --device xpu --source ./demo.mp4
+  ```
+
+---
+
 ## 可配置模型清单
 
 ### 1. ReID 特征提取模型列表（大模型蒸馏轻量模型 & 经典基线）
@@ -193,8 +234,8 @@ uv run realtime-detect-reid \
 | CLI 参数 | 配置字段 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- |
 | `--source` | `source` | `"0"` | 输入源：本地视频文件、摄像头索引（`"0"`）或 `rtsp://` / `rtmp://` 网络流 |
-| `--device` | `device` | `"auto"` | 计算设备：`auto`（自动按 `cuda:0` → `mps` → `cpu` 选择） |
-| `--no-half` | `half` | `True` *(传参置 False)* | 在 CUDA 设备上默认启用 FP16 半精度推理；传入 `--no-half` 强制使用 FP32 |
+| `--device` | `device` | `"auto"` | 计算设备：`auto`（基于 `torch.accelerator` 自动识别 `cuda:0` [含 ROCm] / `xpu:0` / `mps` / `cpu`） |
+| `--no-half` | `half` | `True` *(传参置 False)* | 在 `CUDA`、`ROCm`、`Apple MPS`、`Intel XPU` 四大加速平台上默认启用 `FP16` 半精度推理；传入 `--no-half` 强制使用 `FP32` |
 | `--vid-stride` | `vid_stride` | `1` | 输入视频抽帧步长（`>1` 时在解封装层调用 `grab()` 快速跳帧） |
 | `--capture-queue-size` | `capture_queue_size` | `2` | Stage 1 采集有界队列容量（实时流满时自动丢弃最旧帧保证零延迟） |
 | `--sink-queue-size` | `sink_queue_size` | `2` | Stage 3 异步渲染/写盘/推流有界队列容量 |

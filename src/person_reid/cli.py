@@ -32,8 +32,8 @@ def build_parser() -> argparse.ArgumentParser:
         default="0",
         help="Input video file path, camera index ('0'), or RTSP/RTMP stream URL",
     )
-    io_grp.add_argument("--device", type=str, default="auto", help="Compute device: auto, cuda:0, mps, cpu")
-    io_grp.add_argument("--no-half", action="store_true", help="Disable FP16 inference on CUDA")
+    io_grp.add_argument("--device", type=str, default="auto", help="Compute device: auto, cuda:0, mps, xpu:0, cpu")
+    io_grp.add_argument("--no-half", action="store_true", help="Disable FP16 inference on CUDA/ROCm/MPS/XPU")
     io_grp.add_argument("--vid-stride", type=int, default=1, help="Input frame sampling stride")
     io_grp.add_argument("--capture-queue-size", type=int, default=2, help="Bounded capture stage queue size")
     io_grp.add_argument("--sink-queue-size", type=int, default=2, help="Bounded output stage queue size")

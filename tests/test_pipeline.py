@@ -15,6 +15,8 @@ from person_reid.config import (
     PipelineConfig,
     ReidConfig,
     TrackerConfig,
+    resolve_device,
+    supports_fp16,
 )
 from person_reid.detector import DetectionBatch, compute_edge_margins
 from person_reid.pipeline.events import PresenceLogger, resolve_camera_id
@@ -453,3 +455,17 @@ def test_incremental_presence_events_midstream_flush_and_mp4_camera_zero(tmp_pat
     assert rec2["camera_id"] == 0
     assert rec2["start_frame"] == 20 and rec2["end_frame"] == 25
     assert rec2["start_time"] == "00:00:01.900" and rec2["end_time"] == "00:00:02.400"
+
+
+def test_accelerator_resolution_and_four_platform_fp16_support() -> None:
+    """Verify FP16 capability detection across CUDA/ROCm, Apple MPS, Intel XPU, and CPU."""
+    assert supports_fp16(torch.device("cuda:0")) is True  # Covers NVIDIA CUDA & AMD ROCm (HIP)
+    assert supports_fp16(torch.device("mps")) is True     # Apple Silicon Metal
+    assert supports_fp16(torch.device("xpu:0")) is True   # Intel Arc / Data Center GPU
+    assert supports_fp16(torch.device("cpu")) is False
+
+    # Unavailable accelerators fall back gracefully to CPU
+    if not torch.cuda.is_available():
+        assert resolve_device("cuda:0").type == "cpu"
+    if not (hasattr(torch, "xpu") and torch.xpu.is_available()):
+        assert resolve_device("xpu:0").type == "cpu"
